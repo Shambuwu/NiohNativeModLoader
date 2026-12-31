@@ -2,6 +2,11 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include "loaded_modules_v1.h"
+#include "module_snapshot.hpp"
+
+// Written once by the scan thread; readers never run callbacks here.
+static n2ml::ModuleSnapshot<HMODULE> gLoadedModules;
 
 static HMODULE realDinput8 = nullptr;
 static std::wofstream gLog;
@@ -208,6 +213,25 @@ extern "C" {
 
 }
 
+// -------- optional, read-only module handoff --------
+
+extern "C" HRESULT __cdecl NiohNativeModLoader_GetLoadedModulesV1(
+    HMODULE* modules, DWORD capacity, DWORD* count) noexcept {
+    if (!count) return E_POINTER;
+    *count = 0;
+    std::size_t required = 0;
+    const auto result = gLoadedModules.read(modules, capacity, required);
+    if (required > MAXDWORD) return E_FAIL;
+    *count = static_cast<DWORD>(required);
+    switch (result) {
+    case n2ml::SnapshotResult::ready: return S_OK;
+    case n2ml::SnapshotResult::pending: return HRESULT_FROM_WIN32(ERROR_IO_PENDING);
+    case n2ml::SnapshotResult::insufficient: return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    case n2ml::SnapshotResult::invalid: return E_INVALIDARG;
+    default: return E_FAIL;
+    }
+}
+
 // -------- mod loading --------
 
 void LoadMods() {
@@ -218,6 +242,7 @@ void LoadMods() {
         if (!std::filesystem::exists(modsDir)) {
             std::filesystem::create_directory(modsDir);
             Log(L"[Loader] Created mods directory");
+            gLoadedModules.finish(true);
             return;
         }
 
@@ -239,12 +264,15 @@ void LoadMods() {
             }
 
             Log(L"[Loader] Loading mod: " + dllPath.wstring());
-            LoadLibraryW(dllPath.c_str());
+            const HMODULE loaded = LoadLibraryW(dllPath.c_str());
+            gLoadedModules.record(loaded);
         }
 
         Log(L"[Loader] Finished loading mods");
+        gLoadedModules.finish(true);
     }
     catch (...) {
+        gLoadedModules.finish(false);
         Log(L"[Loader] Exception during LoadMods");
     }
 }
