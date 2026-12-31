@@ -41,3 +41,17 @@ This project is **for personal use**. It may not be actively maintained; use at 
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Optional loaded-module handoff
+
+New consumers may resolve `NiohNativeModLoader_GetLoadedModulesV1` from the
+loader's `dinput8.dll` with `GetProcAddress`. The C declaration and exact
+return codes are in `dinput8/loaded_modules_v1.h`. Query the count, then copy
+the handles after the scan completes. If the export is absent, the loader
+predates this API. Do not wait or call a host from DllMain or the scan thread.
+Handles are borrowed: never call FreeLibrary on them. Only unique modules
+successfully loaded directly by the existing scan are reported, in load order.
+
+This is opt-in; existing mods and the original loading order are unchanged.
+The published v1.0.6 release is not modified. To undo this source change,
+revert its pull request; do not move the v1.0.6 tag or replace release assets.

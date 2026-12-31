@@ -1,0 +1,58 @@
+name: Loader compatibility
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test snapshot publication
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -pedantic -pthread -fsanitize=undefined tests/module_snapshot_test.cpp -o /tmp/snapshot-test
+          /tmp/snapshot-test
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build proxy and test synthetic mods
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC not found' }
+          $devcmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          cmd /d /s /c "`"$devcmd`" -arch=x64 -host_arch=x64 >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'VsDevCmd failed' }
+          & msbuild dinput8\dinput8.vcxproj /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143
+          if ($LASTEXITCODE -ne 0) { throw 'Proxy build failed' }
+          $proxy = Get-ChildItem dinput8 -Recurse -Filter dinput8.dll | Select-Object -First 1
+          if (-not $proxy) { throw 'Built proxy not found' }
+          $exports = (& dumpbin /nologo /exports $proxy.FullName) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'Export inspection failed' }
+          foreach ($name in @('DirectInput8Create','DllCanUnloadNow','DllGetClassObject','DllRegisterServer','DllUnregisterServer','NiohNativeModLoader_GetLoadedModulesV1')) {
+            if ($exports -notmatch ("\s" + [regex]::Escape($name) + "(\s|$)")) { throw "Missing export: $name" }
+          }
+          $test = Join-Path $env:RUNNER_TEMP 'n2ml-test'
+          New-Item -ItemType Directory -Path $test | Out-Null
+          Push-Location $test
+          try {
+            & cl /nologo /std:c++20 /EHsc /LD "$env:GITHUB_WORKSPACE\tests\fixture.cpp" /link /OUT:fixture.dll
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
+            & cl /nologo /std:c++20 /EHsc "$env:GITHUB_WORKSPACE\tests\windows_loader_test.cpp" "$env:GITHUB_WORKSPACE\dinput8\dllmain.cpp" /Fe:loader_test.exe /link user32.lib gdi32.lib
+            if ($LASTEXITCODE -ne 0) { throw 'Integration test build failed' }
+            & .\loader_test.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Integration test failed' }
+          } finally { Pop-Location }

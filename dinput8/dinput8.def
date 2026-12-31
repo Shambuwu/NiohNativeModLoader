@@ -5,3 +5,4 @@ EXPORTS
     DllGetClassObject
     DllRegisterServer
     DllUnregisterServer
+    NiohNativeModLoader_GetLoadedModulesV1
